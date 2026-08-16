@@ -52,6 +52,6 @@ def load_prices(
 
 
 if __name__ == "__main__":
-    prices = load_prices(["AAPL", "MSFT", "GOOGL"], "2020-01-01", "2025-01-01")
+    prices = load_prices(["KO","PEP"], "2020-01-01", "2025-01-01")
     print(prices.head())
     print(prices.shape)
