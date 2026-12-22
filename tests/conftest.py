@@ -25,6 +25,10 @@ def cfg() -> dict:
             "max_half_life_days": 20.0,
             "min_observations": 252,
             "top_n_pairs": 5,
+            "stability_chunks": 0,        # disabled unless a test opts in
+            "stability_pvalue": 0.10,
+            "min_stability": 0.75,
+            "stability_min_observations": 100,
         },
         "backtest": {
             "hedge_ratio_window": 20,
@@ -43,6 +47,8 @@ def cfg() -> dict:
             "test_bars": 200,
             "step_bars": 200,
             "min_test_bars": 100,
+            "persistence_min": 0,         # disabled unless a test opts in
+            "persistence_window": 3,
         },
         "output": {"dir": "outputs", "plots": False, "top_n_plots": 2},
     }

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
+import pytest
 
 from src.screening.cointegration import cointegration_test, screen_pairs
+from src.utils.quant import CointegrationResult
 
 
 def test_screen_pairs_flags_cointegrated_pair(cointegrated_prices: pd.DataFrame, cfg: dict) -> None:
@@ -72,3 +75,118 @@ def pytest_approx_zero(tol: float = 1e-9):
             return abs(other) < tol
 
     return _Approx()
+
+
+# --------------------------------------------------------------- stability gate
+def _with_stability(cfg: dict, **overrides: object) -> dict:
+    """Copy of cfg with screening stability knobs overridden."""
+    cfg = dict(cfg)
+    cfg["screening"] = {**cfg["screening"], **overrides}
+    return cfg
+
+
+def test_stability_column_present_and_gates_pair(
+    cointegrated_prices: pd.DataFrame, cfg: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pair cointegrated only in half the sub-windows must be rejected
+    even when the full-window test passes."""
+    prices = cointegrated_prices[["AAA", "BBB"]]
+    n = len(prices)
+    chunks = 4
+    bounds = np.linspace(0, n, chunks + 1, dtype=int)
+    # Start of the 3rd chunk (0-based index 2): from there EG fails.
+    fail_start = prices.index[bounds[2]]
+
+    def fake(y: pd.Series, x: pd.Series) -> CointegrationResult:
+        full_window = len(y) == n
+        p = 0.01 if full_window or y.index[0] < fail_start else 0.5
+        return CointegrationResult(
+            pvalue=p, adf_stat=-3.0, hedge_ratio=1.0, intercept=0.0,
+            half_life=5.0, spread=y - x,
+            critical_values={"1%": -3.5, "5%": -3.0, "10%": -2.8},
+        )
+
+    monkeypatch.setattr("src.screening.cointegration.engle_granger", fake)
+
+    # Chunks 0,1 pass and chunks 2,3 fail -> stability = 0.5 < 0.75: REJECTED
+    # even though the full-window p-value (0.01) passes.
+    cfg_loose = _with_stability(
+        cfg, stability_chunks=chunks, min_stability=0.75,
+        stability_min_observations=100,
+    )
+    row = screen_pairs(prices, cfg_loose).iloc[0]
+    assert row["pvalue"] < cfg_loose["screening"]["pvalue_threshold"]
+    assert row["stability"] == pytest.approx(0.5)
+    assert bool(row["tradeable"]) is False
+
+    # Relaxing min_stability to 0.5 lets the same pair through.
+    cfg_relaxed = _with_stability(cfg_loose, min_stability=0.5)
+    row = screen_pairs(prices, cfg_relaxed).iloc[0]
+    assert bool(row["tradeable"]) is True
+
+
+def test_stability_partial_breakdown_can_still_pass(
+    cointegrated_prices: pd.DataFrame, cfg: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failing exactly one of four chunks (stability 0.75) still meets a
+    0.75 threshold."""
+    prices = cointegrated_prices[["AAA", "BBB"]]
+    n = len(prices)
+    bounds = np.linspace(0, n, 5, dtype=int)
+    fail_start = prices.index[bounds[3]]  # only the last chunk fails
+
+    def fake(y: pd.Series, x: pd.Series) -> CointegrationResult:
+        p = 0.01 if len(y) == n or y.index[0] < fail_start else 0.5
+        return CointegrationResult(
+            pvalue=p, adf_stat=-3.0, hedge_ratio=1.0, intercept=0.0,
+            half_life=5.0, spread=y - x,
+            critical_values={"1%": -3.5, "5%": -3.0, "10%": -2.8},
+        )
+
+    monkeypatch.setattr("src.screening.cointegration.engle_granger", fake)
+
+    cfg_stable = _with_stability(
+        cfg, stability_chunks=4, min_stability=0.75, stability_min_observations=100
+    )
+    row = screen_pairs(prices, cfg_stable).iloc[0]
+    assert row["stability"] == pytest.approx(0.75)
+    assert bool(row["tradeable"]) is True
+
+
+def test_stability_untested_when_chunks_too_short(
+    cointegrated_prices: pd.DataFrame, cfg: dict
+) -> None:
+    """Chunks below stability_min_observations are skipped; with none
+    testable, stability is NaN and does not gate the pair."""
+    cfg_short = _with_stability(
+        cfg, stability_chunks=4, min_stability=0.75, stability_min_observations=10_000
+    )
+    row = screen_pairs(cointegrated_prices, cfg_short).iloc[0]
+    assert np.isnan(row["stability"])
+    # Untested stability must not reject the genuinely cointegrated pair.
+    assert bool(row["tradeable"]) is True
+
+
+def test_stability_disabled_by_zero_chunks(
+    cointegrated_prices: pd.DataFrame, cfg: dict
+) -> None:
+    cfg_off = _with_stability(cfg, stability_chunks=0)
+    results = screen_pairs(cointegrated_prices, cfg_off)
+    assert results["stability"].isna().all()
+    # Tradeability matches the no-stability column behaviour.
+    assert bool(results.iloc[0]["tradeable"]) is True
+
+
+def test_stability_real_data_cointegrated_pair_passes(
+    cointegrated_prices: pd.DataFrame, cfg: dict
+) -> None:
+    """Without mocks: a genuinely stable pair must survive the real
+    4-chunk EG stability gate."""
+    cfg_on = _with_stability(
+        cfg, stability_chunks=4, min_stability=0.75, stability_min_observations=100
+    )
+    results = screen_pairs(cointegrated_prices[["AAA", "BBB"]], cfg_on)
+    row = results.iloc[0]
+    assert not np.isnan(row["stability"])
+    assert row["stability"] >= 0.75
+    assert bool(row["tradeable"]) is True

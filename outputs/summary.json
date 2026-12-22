@@ -1,8 +1,8 @@
 {
-  "pairs_backtested": 3,
-  "total_pnl": -7474.088460395738,
-  "mean_sharpe": 0.05153575566684284,
-  "mean_win_rate": 0.5265151515151515,
-  "total_trades": 60,
+  "pairs_backtested": 2,
+  "total_pnl": -12082.42133939336,
+  "mean_sharpe": 0.0022069168969677255,
+  "mean_win_rate": 0.6306818181818181,
+  "total_trades": 38,
   "worst_drawdown_pct": -100.0
 }

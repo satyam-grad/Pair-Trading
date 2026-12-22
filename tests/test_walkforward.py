@@ -200,3 +200,87 @@ def test_equity_is_continuous_across_folds(cointegrated_prices: pd.DataFrame, cf
     assert equity.index.is_monotonic_increasing
     assert equity.index.is_unique
     assert (equity > 0).all(), "chained equity must stay positive"
+
+
+# ------------------------------------------------------- persistence filter
+def test_persistence_selection_obeys_causal_rule(
+    cointegrated_prices: pd.DataFrame, cfg: dict
+) -> None:
+    """With persistence on, every traded pair must have been offered by the
+    screen in >= min(persistence_min, prior_folds) of the previous folds."""
+    cfg = _with_wf(cfg, persistence_min=2, persistence_window=3)
+    result = run_walkforward(cointegrated_prices, cfg)
+
+    history: list[list[str]] = []
+    for fr in result.folds:
+        names = [f"{a}/{b}" for a, b in fr.selected]
+        # Traded pairs are always a subset of the screen's candidates.
+        assert set(names) <= {f"{a}/{b}" for a, b in fr.candidates}
+        if history:
+            window = history[-3:]
+            counts: dict[str, int] = {}
+            for past in window:
+                for name in past:
+                    counts[name] = counts.get(name, 0) + 1
+            threshold = min(2, len(window))
+            for name in names:
+                assert counts.get(name, 0) >= threshold, (
+                    f"{name} traded in fold {fr.fold.number} without enough "
+                    f"prior selections ({counts.get(name, 0)} < {threshold})"
+                )
+        history.append([f"{a}/{b}" for a, b in fr.candidates])
+
+
+def test_persistence_drops_pairs_the_screen_stops_offering(
+    cointegrated_prices: pd.DataFrame, cfg: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deterministic screen: offers A/B then B/C alternating. With
+    persistence_min=2 only fold 1 (no history yet) can trade — no pair ever
+    repeats soon enough."""
+    seq = [
+        [("AAA", "BBB")], [("BBB", "CCC")], [("AAA", "BBB")],
+        [("BBB", "CCC")], [("AAA", "BBB")],
+    ]
+    calls = {"i": 0}
+
+    def fake_screen(prices: pd.DataFrame, cfg_: dict) -> pd.DataFrame:
+        offered = seq[min(calls["i"], len(seq) - 1)]
+        calls["i"] += 1
+        return pd.DataFrame(
+            [{"stockA": a, "stockB": b, "tradeable": True} for a, b in offered]
+        )
+
+    monkeypatch.setattr("src.backtest.walkforward.screen_pairs", fake_screen)
+    cfg = _with_wf(cfg, persistence_min=2, persistence_window=3)
+
+    result = run_walkforward(cointegrated_prices, cfg)
+    dropped = result.fold_summary["n_dropped_persistence"].tolist()
+    selected_counts = result.fold_summary["n_selected"].tolist()
+
+    assert selected_counts[0] == 1, "first fold has no history -> trades"
+    assert all(c == 0 for c in selected_counts[1:]), (
+        "alternating candidates never repeat -> persistence must drop them"
+    )
+    assert dropped == [0, 1, 1, 1, 1]
+    # The fold-level detail agrees with the summary.
+    assert result.folds[0].selected == [("AAA", "BBB")]
+    for fr in result.folds[1:]:
+        assert fr.selected == [] and fr.results == {}
+
+
+def test_persistence_disabled_keeps_every_candidate(
+    cointegrated_prices: pd.DataFrame, cfg: dict
+) -> None:
+    cfg = _with_wf(cfg, persistence_min=0, persistence_window=3)
+    result = run_walkforward(cointegrated_prices, cfg)
+
+    assert (result.fold_summary["n_dropped_persistence"] == 0).all()
+    for fr in result.folds:
+        assert fr.selected == fr.candidates
+
+
+def test_rejects_invalid_persistence_config(cointegrated_prices: pd.DataFrame, cfg: dict) -> None:
+    with pytest.raises(ValueError, match="persistence"):
+        run_walkforward(cointegrated_prices, _with_wf(cfg, persistence_min=-1))
+    with pytest.raises(ValueError, match="persistence"):
+        run_walkforward(cointegrated_prices, _with_wf(cfg, persistence_window=0))

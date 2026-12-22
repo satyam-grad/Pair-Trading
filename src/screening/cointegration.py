@@ -10,6 +10,7 @@ import itertools
 import logging
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from src.utils.quant import (
@@ -68,14 +69,64 @@ def z_score(spread: pd.Series, window: int = 60) -> pd.Series:
     return rolling_zscore(spread, window)
 
 
+def _stability(pair: pd.DataFrame, a: str, b: str, cfg: dict[str, Any]) -> float:
+    """Fraction of contiguous sub-windows in which the pair stays cointegrated.
+
+    Splits the pair's rows into ``screening.stability_chunks`` equal,
+    contiguous chunks and runs Engle-Granger on each, counting chunks with
+    p-value below ``screening.stability_pvalue`` (relaxed vs the full-window
+    threshold — sub-samples have less statistical power). Chunks shorter than
+    ``screening.stability_min_observations`` are skipped (too noisy to test);
+    if no chunk is testable the stability is ``NaN`` (untested).
+
+    Args:
+        pair: Two-column price frame for the pair (already aligned).
+        a: Dependent column name.
+        b: Independent column name.
+        cfg: Full config dict; ``screening`` section supplies the knobs.
+
+    Returns:
+        Stability in ``[0, 1]``, or ``NaN`` when no chunk was testable.
+        A chunk that raises counts as a failure (conservative).
+    """
+    scr = cfg["screening"]
+    chunks = int(scr["stability_chunks"])
+    min_obs = int(scr["stability_min_observations"])
+    chunk_p_thr = float(scr["stability_pvalue"])
+    if chunks <= 1:
+        return float("nan")
+
+    bounds = np.linspace(0, len(pair), chunks + 1, dtype=int)
+    passed = testable = 0
+    for i in range(chunks):
+        seg = pair.iloc[bounds[i] : bounds[i + 1]]
+        if len(seg) < min_obs:
+            continue
+        testable += 1
+        try:
+            res = engle_granger(seg[a], seg[b])
+        except Exception:  # pragma: no cover - defensive: degenerate inputs
+            logger.warning("Stability chunk %d failed for %s/%s", i, a, b, exc_info=True)
+            continue
+        if res.pvalue < chunk_p_thr:
+            passed += 1
+
+    if testable == 0:
+        return float("nan")
+    return passed / testable
+
+
 def screen_pairs(prices: pd.DataFrame, cfg: dict[str, Any]) -> pd.DataFrame:
     """Run the Engle-Granger test over every unique pair in the universe.
 
     For n tickers this evaluates ``n * (n - 1) / 2`` pairs. Each pair is
     rejected early when it has fewer than ``screening.min_observations``
     overlapping rows. Pairs are flagged ``tradeable`` only when the EG
-    p-value passes ``screening.pvalue_threshold`` **and** the spread
-    half-life falls inside ``[min_half_life_days, max_half_life_days]``.
+    p-value passes ``screening.pvalue_threshold``, the spread half-life falls
+    inside ``[min_half_life_days, max_half_life_days]``, **and** the pair
+    passes ``screening.min_stability`` of the ``screening.stability_chunks``
+    contiguous sub-windows at p < ``screening.stability_pvalue``
+    (sub-window stability — see :func:`_stability`).
 
     Args:
         prices: Aligned price DataFrame (no NaNs), one column per ticker.
@@ -84,13 +135,15 @@ def screen_pairs(prices: pd.DataFrame, cfg: dict[str, Any]) -> pd.DataFrame:
     Returns:
         DataFrame sorted by p-value with columns:
         ``stockA, stockB, pvalue, adf_stat, hedge_ratio, intercept,
-        half_life, correlation, observations, tradeable``.
+        half_life, correlation, observations, stability, tradeable``.
+        ``stability`` is the sub-window pass fraction (``NaN`` = untested).
     """
     scr = cfg["screening"]
     p_thr = float(scr["pvalue_threshold"])
     hl_min = float(scr["min_half_life_days"])
     hl_max = float(scr["max_half_life_days"])
     min_obs = int(scr["min_observations"])
+    min_stability = float(scr["min_stability"])
 
     rows: list[dict[str, Any]] = []
     pairs = list(itertools.combinations(prices.columns, 2))
@@ -108,6 +161,10 @@ def screen_pairs(prices: pd.DataFrame, cfg: dict[str, Any]) -> pd.DataFrame:
             logger.warning("Test failed for %s/%s", a, b, exc_info=True)
             continue
 
+        stability = _stability(pair, a, b, cfg)
+        # NaN = untested (chunks too short) -> does not gate the pair.
+        stable_ok = bool(np.isnan(stability) or stability >= min_stability)
+
         rows.append(
             {
                 "stockA": a,
@@ -119,8 +176,11 @@ def screen_pairs(prices: pd.DataFrame, cfg: dict[str, Any]) -> pd.DataFrame:
                 "half_life": res.half_life,
                 "correlation": float(pair[a].corr(pair[b])),
                 "observations": len(pair),
+                "stability": stability,
                 "tradeable": bool(
-                    res.pvalue < p_thr and hl_min <= res.half_life <= hl_max
+                    res.pvalue < p_thr
+                    and hl_min <= res.half_life <= hl_max
+                    and stable_ok
                 ),
             }
         )

@@ -21,8 +21,9 @@ This project has two phases:
 ## Status
 
 **Phase 1: complete research pipeline.** Data ingestion → cointegration
-screening → half-life filter → rolling z-score signals → backtest engine
-with PnL/MAE/drawdown/Sharpe → **walk-forward out-of-sample validation**
+screening → half-life filter → **sub-window stability filter** → rolling
+z-score signals → backtest engine with PnL/MAE/drawdown/Sharpe →
+**walk-forward out-of-sample validation** with **cross-fold persistence**
 → tests → notebooks. Run it end to end with
 `python -m src.pipeline --walk-forward`.
 
@@ -33,6 +34,11 @@ with PnL/MAE/drawdown/Sharpe → **walk-forward out-of-sample validation**
 - **Pair screening**: Engle-Granger cointegration test across all
   candidate pairs in the universe; keep pairs below a p-value
   threshold.
+- **Sub-window stability**: a pair must also pass the EG test in a
+  fraction of contiguous sub-windows of the sample. A pair that is only
+  cointegrated when the whole period is pooled (but breaks in most
+  sub-periods) is regime luck, not a relationship. Sub-windows use a
+  relaxed p-value because half-samples have far less test power.
 - **Spread construction**: `spread = price_a - beta * price_b`,
   where beta is the OLS hedge ratio between the two assets.
 - **Mean-reversion speed**: fit an Ornstein-Uhlenbeck / AR(1) model
@@ -47,6 +53,10 @@ with PnL/MAE/drawdown/Sharpe → **walk-forward out-of-sample validation**
   the survivors on the *following* test window, repeat across folds and
   compound the returns. This is the only performance number that is not
   inflated by selecting and testing on the same data.
+- **Cross-fold persistence**: within walk-forward, only trade a pair the
+  screen also offered in *k* of the previous *n* folds (earlier folds
+  only — causal). Pairs that never repeat are regime churn and get
+  dropped; if nothing qualifies, the fold sits out in cash.
 
 ## Repo Structure
 
@@ -61,7 +71,7 @@ pair-trading/
 │   ├── data/
 │   │   └── loader.py       # fetch/cache price data (parquet cache, integrity guard)
 │   ├── screening/
-│   │   └── cointegration.py# Engle-Granger matrix screening + half-life filter
+│   │   └── cointegration.py# Engle-Granger matrix screen + half-life + stability
 │   ├── backtest/
 │   │   ├── spread.py       # rolling hedge ratio, rolling z-score
 │   │   ├── engine.py       # entry/exit state machine, PnL, MAE, drawdown, Sharpe
@@ -73,7 +83,7 @@ pair-trading/
 ├── notebooks/
 │   ├── 01_pair_research.ipynb   # executed walkthrough with plots
 │   └── 02_walkforward.ipynb     # out-of-sample validation walkthrough
-├── tests/                  # 48 pytest tests (incl. lookahead guards)
+├── tests/                  # 57 pytest tests (incl. lookahead guards)
 ├── outputs/                # screening.csv, summary.csv, trade logs, PNGs
 └── execution/              # placeholder for the future C++ layer
 ```
@@ -109,26 +119,38 @@ and half-lives), `summary.csv` / `summary.json` (per-pair metrics),
 **Screening** (in-sample): 5 pairs pass Engle-Granger at p < 0.05; 3 of
 those also revert within the configured 40-day half-life cap (fastest
 pair ≈ 22 days, universe median ≈ 137 days — hence the cap is not 20).
+The **stability filter** (pass EG in ≥ 0.5 of 2 half-sample chunks at
+p < 0.10) then cuts to **2 tradeable pairs**: AAPL/PG and CVX/PEP.
+GOOGL/JPM is dropped — neither half passes on its own (p = 0.14 / 0.18),
+its full-window significance came from pooling.
 
 **In-sample backtest** (biased — same data as the screen): AAPL/PG
-+87.9% but −43.7% max drawdown; GOOGL/JPM +4.6%; CVX/PEP −100% (hits
-the engine's margin floor). Cherry-picking the best pair is exactly the
-mistake the next number corrects for.
++87.9% but −43.7% max drawdown; CVX/PEP −100% (hits the engine's margin
+floor). Equal-capital mean across both: −6.0%. Cherry-picking AAPL/PG is
+exactly the mistake the walk-forward number corrects for.
 
-**Walk-forward** (`--walk-forward`, expanding, 2y train / 1y test, 3 folds):
+**Walk-forward** (`--walk-forward`, expanding, 2y train / 1y test, 3
+folds, persistence ≥ 2 of the previous folds):
 
 | view | return | Sharpe | max DD |
 |---|---|---|---|
-| in-sample, cherry-picked best pair | +87.9% | 0.52 | −43.7% |
-| in-sample, all selected pairs | −2.5% | 0.05 | −100% |
-| **walk-forward out-of-sample** | **+4.6%** | **0.20** | **−18.4%** |
+| in-sample, cherry-picked best pair (AAPL/PG) | +87.9% | 0.52 | −43.7% |
+| in-sample, all tradeable pairs (equal capital) | −6.0% | 0.00 | −100% |
+| walk-forward OOS, before stability/persistence | +4.6% | 0.20 | −18.4% |
+| **walk-forward OOS with stability + persistence** | **+27.7%** | **0.73** | **−12.7%** |
 
-- Fold returns: +2.5% (2022), +18.2% (2023), −13.7% (2024) — high variance
-  across only 3 folds.
-- **Selection churns**: 12 selections → 11 unique pairs; only PFE/PEP was
-  picked twice. "Cointegration" here is regime-specific, not structural.
-- Walk-forward is the number to trust: screening and testing on the same
-  data is the classic pairs-trading backtest trap.
+- Fold returns: +1.6% (2022, 2 pairs), +25.7% (2023, 1 pair), **0%
+  (2024 — the fold sat out in cash**: none of its 3 candidates had been
+  offered by the screen in ≥ 2 of the previous folds).
+- Sitting out 2024 avoided that fold's earlier −13.7% loss — good risk
+  control, but that is one data point, not a guarantee; the same rule
+  would also skip a winning fold.
+- **Selection still churns**: 7 offers → 6 unique pairs, only PFE/PEP
+  repeated. Stability + persistence reduce the damage; they don't make
+  this universe's relationships structural.
+- With only 3 folds, treat every OOS number here as pipeline validation,
+  not a performance claim.
+
 ## Roadmap
 
 - [x] Define initial universe and pull historical price data
@@ -137,6 +159,6 @@ mistake the next number corrects for.
 - [x] Spread z-score + entry/exit backtest engine
 - [x] Evaluate results (PnL, MAE, drawdown)
 - [x] Walk-forward validation (screen on train window, trade on test window)
-- [ ] Selection stability filter (require a pair in k of n folds)
+- [x] Selection stability filter (sub-window EG + cross-fold persistence)
 - [ ] Position sizing / portfolio-level risk across correlated pairs
 - [ ] Design and build C++ execution layer

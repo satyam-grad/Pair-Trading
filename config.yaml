@@ -36,6 +36,17 @@ screening:
   max_half_life_days: 40.0    # reverts too slow = not tradeable
   min_observations: 252       # refuse to test pairs with fewer rows
   top_n_pairs: 10             # how many surviving pairs to backtest
+  # Stability filter: a pair must also pass the EG test in >= min_stability
+  # of the stability_chunks contiguous sub-windows of the sample. A pair that
+  # is only cointegrated over the full window (but breaks in most sub-periods)
+  # is regime luck, not a relationship. 0 chunks = disabled.
+  # Rationale for the relaxed chunk alpha: a half-sample has roughly half the
+  # Engle-Granger power of the full sample, so demanding p < 0.05 per chunk
+  # would reject even genuinely stable pairs (universe scan: 0/105 survive).
+  stability_chunks: 2
+  stability_pvalue: 0.10        # per-chunk p-value to count a chunk as "pass"
+  min_stability: 0.5            # fraction of sub-windows that must pass
+  stability_min_observations: 100  # sub-window shorter than this = untested (NaN)
 
 backtest:
   hedge_ratio_window: 60      # rolling OLS window (bars) for beta/alpha
@@ -57,6 +68,12 @@ walkforward:
   test_bars: 252              # ~1 year traded out-of-sample
   step_bars: 252              # how far the fold boundary advances
   min_test_bars: 126          # keep a trailing partial test window only if >= this
+  # Cross-fold persistence: only trade a pair that the screen also offered in
+  # >= persistence_min of the previous persistence_window folds (causal —
+  # earlier folds only). 0 = off. Folds without enough history use
+  # min(persistence_min, folds_seen) so early folds are never starved.
+  persistence_min: 2
+  persistence_window: 3
 
 output:
   dir: "outputs"

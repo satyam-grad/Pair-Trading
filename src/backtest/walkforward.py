@@ -79,11 +79,21 @@ class Fold:
 
 @dataclass
 class FoldResult:
-    """Screening + backtest outcome for a single fold."""
+    """Screening + backtest outcome for a single fold.
+
+    Attributes:
+        fold: The train/test split this result belongs to.
+        n_screened: Number of pairs the train-window screen evaluated.
+        candidates: Pairs that passed the screen (before persistence filter).
+        selected: Pairs actually traded (candidates that also survived the
+            cross-fold persistence filter).
+        results: Backtest result per traded pair, keyed ``"A/B"``.
+    """
 
     fold: Fold
     n_screened: int
-    selected: list[tuple[str, str]]
+    candidates: list[tuple[str, str]] = field(default_factory=list)
+    selected: list[tuple[str, str]] = field(default_factory=list)
     results: dict[str, BacktestResult] = field(default_factory=dict)
 
     @property
@@ -102,7 +112,8 @@ class WalkforwardResult:
     Attributes:
         folds: Per-fold detail (selected pairs + their backtests).
         fold_summary: One row per fold (periods, selection counts, metrics).
-        selection_counts: How often each pair was selected across folds.
+        selection_counts: How often each pair was offered by the screen
+            across folds (pre-persistence; used to judge selection churn).
         oos_trades: All test-window trades, tagged with their fold.
         equity: Compounded out-of-sample equity curve across folds.
         returns: Per-bar OOS returns (fold boundaries chained, no jumps).
@@ -193,12 +204,21 @@ def run_walkforward(prices: pd.DataFrame, cfg: dict[str, Any]) -> WalkforwardRes
     folds = make_folds(prices.index, cfg)
     initial = float(cfg["backtest"]["initial_capital"])
     top_n = int(cfg["screening"]["top_n_pairs"])
+    persist_min = int(cfg["walkforward"]["persistence_min"])
+    persist_window = int(cfg["walkforward"]["persistence_window"])
+    if persist_min < 0 or persist_window < 1:
+        raise ValueError(
+            "walkforward.persistence_min must be >= 0 and "
+            "walkforward.persistence_window >= 1"
+        )
     logger.info(
-        "Walk-forward: %d folds (%s mode, train=%d, test=%d)",
+        "Walk-forward: %d folds (%s mode, train=%d, test=%d, persistence>=%d of last %d)",
         len(folds),
         cfg["walkforward"]["mode"],
         cfg["walkforward"]["train_bars"],
         cfg["walkforward"]["test_bars"],
+        persist_min,
+        persist_window,
     )
 
     fold_results: list[FoldResult] = []
@@ -207,6 +227,7 @@ def run_walkforward(prices: pd.DataFrame, cfg: dict[str, Any]) -> WalkforwardRes
     equity_parts: list[pd.Series] = []
     return_parts: list[pd.Series] = []
     selection_counter: dict[str, int] = {}
+    candidates_history: list[list[str]] = []  # screen offers per fold (causal)
     factor = 1.0  # compounding multiplier applied to each fold's equity
 
     for fold in folds:
@@ -216,7 +237,33 @@ def run_walkforward(prices: pd.DataFrame, cfg: dict[str, Any]) -> WalkforwardRes
         train_prices = prices.iloc[fold.train_slice]
         screening = screen_pairs(train_prices, cfg)
         chosen = screening[screening["tradeable"]].head(top_n)
-        selected = [(row.stockA, row.stockB) for row in chosen.itertuples(index=False)]
+        candidates = [(row.stockA, row.stockB) for row in chosen.itertuples(index=False)]
+        candidate_names = [f"{a}/{b}" for a, b in candidates]
+
+        # --- cross-fold persistence: only pairs the screen keeps offering ---
+        # Causal: uses earlier folds only. Before enough history exists the
+        # threshold is min(persist_min, folds_seen) so early folds still trade.
+        selected = candidates
+        n_dropped = 0
+        if persist_min > 0 and candidates_history:
+            window = candidates_history[-persist_window:]
+            threshold = min(persist_min, len(window))
+            counts: dict[str, int] = {}
+            for past in window:
+                for name in past:
+                    counts[name] = counts.get(name, 0) + 1
+            keep = {name for name, c in counts.items() if c >= threshold}
+            selected = [p for p in candidates if f"{p[0]}/{p[1]}" in keep]
+            n_dropped = len(candidates) - len(selected)
+            if n_dropped:
+                logger.info(
+                    "Fold %d: persistence dropped %d/%d candidates "
+                    "(needed >= %d of last %d folds)",
+                    fold.number, n_dropped, len(candidates), threshold, len(window),
+                )
+        candidates_history.append(candidate_names)
+        for name in candidate_names:
+            selection_counter[name] = selection_counter.get(name, 0) + 1
 
         # --- trading: the test window only ---------------------------------
         results: dict[str, BacktestResult] = {}
@@ -235,9 +282,6 @@ def run_walkforward(prices: pd.DataFrame, cfg: dict[str, Any]) -> WalkforwardRes
             results[f"{a}/{b}"] = run_backtest(
                 PairSignals(ticker_a=a, ticker_b=b, frame=test_frame), cfg
             )
-
-        for name in results:
-            selection_counter[name] = selection_counter.get(name, 0) + 1
 
         # --- fold-level accounting -----------------------------------------
         # Each pair's engine runs an independent account of `initial` capital;
@@ -275,7 +319,9 @@ def run_walkforward(prices: pd.DataFrame, cfg: dict[str, Any]) -> WalkforwardRes
             {
                 **labels,
                 "n_screened": len(screening),
+                "n_candidates": len(candidates),
                 "n_selected": len(selected),
+                "n_dropped_persistence": n_dropped,
                 "pairs": ", ".join(f"{a}/{b}" for a, b in selected) or "-",
                 "n_trades": n_trades,
                 "pnl": pnl,
@@ -287,17 +333,26 @@ def run_walkforward(prices: pd.DataFrame, cfg: dict[str, Any]) -> WalkforwardRes
             }
         )
         fold_results.append(
-            FoldResult(fold=fold, n_screened=len(screening), selected=selected, results=results)
+            FoldResult(
+                fold=fold,
+                n_screened=len(screening),
+                candidates=candidates,
+                selected=selected,
+                results=results,
+            )
         )
         logger.info(
-            "Fold %d [%s -> %s | test %s -> %s]: %d/%d pairs selected, %d trades, PnL %.0f",
+            "Fold %d [%s -> %s | test %s -> %s]: %d/%d screened -> %d candidates -> "
+            "%d traded, %d trades, PnL %.0f",
             fold.number,
             labels["train_start"].date(),
             labels["train_end"].date(),
             labels["test_start"].date(),
             labels["test_end"].date(),
-            len(selected),
+            len(candidates),
             len(screening),
+            len(candidates),
+            len(selected),
             n_trades,
             pnl,
         )
@@ -353,13 +408,21 @@ def _aggregate(
     dd = float((equity / equity.cummax() - 1).min()) if len(equity) else 0.0
     n_trades = int(fold_summary["n_trades"].sum()) if len(fold_summary) else 0
 
+    # Trade-weighted win rate over folds that actually traded (a no-trade
+    # fold must not drag the win rate towards 0).
+    traded = fold_summary[fold_summary["n_trades"] > 0] if len(fold_summary) else fold_summary
+    if n_trades > 0 and len(traded):
+        win_rate = float((traded["win_rate"] * traded["n_trades"]).sum() / n_trades)
+    else:
+        win_rate = 0.0
+
     return {
         "folds": n_folds,
         "oos_total_return_pct": total_return_pct,
         "oos_sharpe": sharpe,
         "oos_max_drawdown_pct": dd * 100.0,
         "total_trades": n_trades,
-        "mean_win_rate": float(fold_summary["win_rate"].mean()) if len(fold_summary) else 0.0,
+        "mean_win_rate": win_rate,
         "mean_pairs_per_fold": float(fold_summary["n_selected"].mean()) if len(fold_summary) else 0.0,
         "worst_fold_return_pct": float(fold_summary["return_pct"].min()) if len(fold_summary) else 0.0,
         "best_fold_return_pct": float(fold_summary["return_pct"].max()) if len(fold_summary) else 0.0,
