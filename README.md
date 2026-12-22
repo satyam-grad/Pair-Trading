@@ -20,8 +20,12 @@ This project has two phases:
 
 ## Status
 
-**Phase 1** : pair screening — building the cointegration screen over
-an initial universe.
+**Phase 1: complete research pipeline.** Data ingestion → cointegration
+screening → half-life filter → rolling z-score signals → backtest engine
+with PnL/MAE/drawdown/Sharpe → tests → notebook. Run it end to end with
+`python -m src.pipeline`.
+
+**Phase 2** (C++ execution layer) not started.
 
 ## Methodology
 
@@ -44,36 +48,70 @@ an initial universe.
 ```
 pair-trading/
 ├── README.md
-├── config.yaml
+├── config.yaml             # every threshold used by src/ lives here
 ├── requirements.txt
+├── pytest.ini
 ├── src/
+│   ├── pipeline.py         # end-to-end CLI: load → screen → backtest → report
 │   ├── data/
-│   │   └── loader.py          # fetch/cache price data
+│   │   └── loader.py       # fetch/cache price data (parquet cache, integrity guard)
 │   ├── screening/
-│   │   └── cointegration.py   # pair screening, half-life calc
+│   │   └── cointegration.py# Engle-Granger matrix screening + half-life filter
 │   ├── backtest/
-│   │   ├── spread.py          # hedge ratio, z-score
-│   │   └── engine.py          # entry/exit logic, PnL, MAE tracking
+│   │   ├── spread.py       # rolling hedge ratio, rolling z-score
+│   │   ├── engine.py       # entry/exit state machine, PnL, MAE, drawdown, Sharpe
+│   │   └── plots.py        # screening scatter, pair diagnostics, equity curves
 │   └── utils/
-├── notebooks/                  # exploratory analysis, plots
-├── tests/
-└── execution/                  # placeholder for the future C++ layer
+│       ├── config.py       # YAML config loader
+│       └── quant.py        # OLS, Engle-Granger, OU half-life, rolling z-score
+├── notebooks/
+│   └── 01_pair_research.ipynb   # executed walkthrough with plots
+├── tests/                  # 40 pytest tests (incl. lookahead guards)
+├── outputs/                # screening.csv, summary.csv, trade logs, PNGs
+└── execution/              # placeholder for the future C++ layer
 ```
 
 ## Setup
 
 ```bash
-pip install -r requirements.txt
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r requirements.txt
+source .venv/bin/activate
 ```
 
 ## Usage
 
-1. **Statistical Arbitrage**: Quantitative funds deploy automated algorithms to scan thousands of equities, commodities, or currencies for pricing inefficiencies using z-scores or standard deviations.
+```bash
+python -m src.pipeline            # full run: screen + backtest + plots (outputs/)
+python -m src.pipeline --no-plots # without PNG generation
+pytest                            # run the test suite
+jupyter notebook notebooks/01_pair_research.ipynb
+```
+
+Every run writes to `outputs/`: `screening.csv` (all pairs with p-values
+and half-lives), `summary.csv` / `summary.json` (per-pair metrics),
+`trades/<PAIR>.csv` (trade logs) and `plots/*.png`.
+
+## Results (2020–2025, 15 tickers, 105 pairs)
+
+- 5 pairs pass Engle-Granger at p < 0.05; 3 of those also revert within
+  the configured 40-day half-life cap (fastest pair ≈ 22 days, universe
+  median ≈ 137 days — hence the cap is not 20).
+- Backtest of the survivors shows the usual spread-trading trade-off:
+  one pair compounds strongly but with a deep drawdown, one is roughly
+  flat, one breaks down and hits the engine's margin floor (losses
+  capped at initial capital) — which is exactly why MAE tracking and
+  stop-losses are part of the design.
+- Known limitation: screening and backtesting share the same sample
+  (in-sample selection bias). Walk-forward validation is the next step
+  before trusting any of these numbers.
 ## Roadmap
 
-- [ ] Define initial universe and pull historical price data
-- [ ] Cointegration screen across all pairs
-- [ ] Half-life estimation for surviving pairs
-- [ ] Spread z-score + entry/exit backtest engine
-- [ ] Evaluate results (PnL, MAE, drawdown)
+- [x] Define initial universe and pull historical price data
+- [x] Cointegration screen across all pairs
+- [x] Half-life estimation for surviving pairs
+- [x] Spread z-score + entry/exit backtest engine
+- [x] Evaluate results (PnL, MAE, drawdown)
+- [ ] Walk-forward validation (screen on train window, trade on test window)
+- [ ] Position sizing / portfolio-level risk across correlated pairs
 - [ ] Design and build C++ execution layer
