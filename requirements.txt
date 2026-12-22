@@ -1,0 +1,12 @@
+pandas
+numpy
+scipy
+yfinance
+statsmodels
+matplotlib
+pyyaml
+pyarrow
+pytest
+nbformat
+nbclient
+ipykernel

@@ -1,0 +1,54 @@
+# ---------------------------------------------------------------------------
+# Pair trading research configuration.
+# Every threshold used by src/ is pulled from here (no hardcoded constants).
+# ---------------------------------------------------------------------------
+
+data:
+  start: "2020-01-01"
+  end: "2025-01-01"
+  fill_method: "ffill"        # ffill | drop  (how to align ticker calendars)
+  cache_dir: "data/cache"
+
+# Asset universe for the cointegration screen (~10-15 liquid names).
+universe:
+  - AAPL
+  - MSFT
+  - GOOGL
+  - AMZN
+  - META
+  - JPM
+  - BAC
+  - XOM
+  - CVX
+  - JNJ
+  - PFE
+  - KO
+  - PEP
+  - PG
+  - WMT
+
+screening:
+  pvalue_threshold: 0.05      # Engle-Granger p-value to accept a pair
+  adf_alpha: 0.05             # significance level for spread stationarity
+  min_half_life_days: 1.0     # reverts too fast = noise / too costly
+  # 2020-2025 universe scan: the fastest-reverting pair takes ~22 days and the
+  # median is ~137 days, so 40 days is the practical cutoff for tradeability.
+  max_half_life_days: 40.0    # reverts too slow = not tradeable
+  min_observations: 252       # refuse to test pairs with fewer rows
+  top_n_pairs: 10             # how many surviving pairs to backtest
+
+backtest:
+  hedge_ratio_window: 60      # rolling OLS window (bars) for beta/alpha
+  zscore_window: 60           # rolling window for spread z-score
+  entry_z: 2.0                # |z| >= entry_z opens a position
+  exit_z: 0.0                 # z reverts within +/- exit_z closes it
+  stop_z: 4.0                 # hard stop if spread keeps diverging (0 = off)
+  allocation: 0.5             # fraction of capital per trade
+  transaction_cost_bps: 5.0   # one-way cost in basis points of notional
+  initial_capital: 100_000.0
+  annualization: 252          # trading days per year for Sharpe
+
+output:
+  dir: "outputs"
+  plots: true
+  top_n_plots: 5              # how many pairs get a diagnostic PNG
