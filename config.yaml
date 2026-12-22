@@ -48,6 +48,16 @@ backtest:
   initial_capital: 100_000.0
   annualization: 252          # trading days per year for Sharpe
 
+# Out-of-sample validation: screen pairs on the TRAIN window only, then
+# backtest the survivors on the following TEST window. This removes the
+# in-sample selection bias of screening and backtesting on the same data.
+walkforward:
+  mode: expanding             # expanding (train grows) | rolling (fixed window)
+  train_bars: 504             # ~2 years of screening data per fold
+  test_bars: 252              # ~1 year traded out-of-sample
+  step_bars: 252              # how far the fold boundary advances
+  min_test_bars: 126          # keep a trailing partial test window only if >= this
+
 output:
   dir: "outputs"
   plots: true

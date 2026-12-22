@@ -37,6 +37,13 @@ def cfg() -> dict:
             "initial_capital": 100_000.0,
             "annualization": 252,
         },
+        "walkforward": {
+            "mode": "expanding",
+            "train_bars": 300,
+            "test_bars": 200,
+            "step_bars": 200,
+            "min_test_bars": 100,
+        },
         "output": {"dir": "outputs", "plots": False, "top_n_plots": 2},
     }
 

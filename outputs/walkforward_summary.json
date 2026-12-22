@@ -1,0 +1,14 @@
+{
+  "folds": 3,
+  "oos_total_return_pct": 4.59214763283768,
+  "oos_sharpe": 0.19769277777305347,
+  "oos_max_drawdown_pct": -18.422145974322557,
+  "total_trades": 56,
+  "mean_win_rate": 0.4915824915824916,
+  "mean_pairs_per_fold": 4.0,
+  "worst_fold_return_pct": -13.725931780812184,
+  "best_fold_return_pct": 18.241644713238635,
+  "pairs_selected_total": 12,
+  "pairs_selected_unique": 11,
+  "most_selected_pair": "PFE/PEP"
+}

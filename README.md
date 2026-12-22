@@ -22,8 +22,9 @@ This project has two phases:
 
 **Phase 1: complete research pipeline.** Data ingestion → cointegration
 screening → half-life filter → rolling z-score signals → backtest engine
-with PnL/MAE/drawdown/Sharpe → tests → notebook. Run it end to end with
-`python -m src.pipeline`.
+with PnL/MAE/drawdown/Sharpe → **walk-forward out-of-sample validation**
+→ tests → notebooks. Run it end to end with
+`python -m src.pipeline --walk-forward`.
 
 **Phase 2** (C++ execution layer) not started.
 
@@ -42,6 +43,10 @@ with PnL/MAE/drawdown/Sharpe → tests → notebook. Run it end to end with
 - **Risk/evaluation**: track PnL per trade alongside maximum adverse
   excursion (MAE) - how much a trade moves against the position
   before it works out, which matters as much as final PnL.
+- **Walk-forward validation**: screen pairs on a *train* window, backtest
+  the survivors on the *following* test window, repeat across folds and
+  compound the returns. This is the only performance number that is not
+  inflated by selecting and testing on the same data.
 
 ## Repo Structure
 
@@ -60,13 +65,15 @@ pair-trading/
 │   ├── backtest/
 │   │   ├── spread.py       # rolling hedge ratio, rolling z-score
 │   │   ├── engine.py       # entry/exit state machine, PnL, MAE, drawdown, Sharpe
+│   │   ├── walkforward.py  # screen-on-train / trade-on-test OOS validation
 │   │   └── plots.py        # screening scatter, pair diagnostics, equity curves
 │   └── utils/
 │       ├── config.py       # YAML config loader
 │       └── quant.py        # OLS, Engle-Granger, OU half-life, rolling z-score
 ├── notebooks/
-│   └── 01_pair_research.ipynb   # executed walkthrough with plots
-├── tests/                  # 40 pytest tests (incl. lookahead guards)
+│   ├── 01_pair_research.ipynb   # executed walkthrough with plots
+│   └── 02_walkforward.ipynb     # out-of-sample validation walkthrough
+├── tests/                  # 48 pytest tests (incl. lookahead guards)
 ├── outputs/                # screening.csv, summary.csv, trade logs, PNGs
 └── execution/              # placeholder for the future C++ layer
 ```
@@ -82,29 +89,46 @@ source .venv/bin/activate
 ## Usage
 
 ```bash
-python -m src.pipeline            # full run: screen + backtest + plots (outputs/)
-python -m src.pipeline --no-plots # without PNG generation
-pytest                            # run the test suite
+python -m src.pipeline                    # in-sample: screen + backtest + plots
+python -m src.pipeline --walk-forward     # + out-of-sample fold validation
+python -m src.pipeline --no-plots         # without PNG generation
+pytest                                    # run the test suite
 jupyter notebook notebooks/01_pair_research.ipynb
+jupyter notebook notebooks/02_walkforward.ipynb
 ```
 
 Every run writes to `outputs/`: `screening.csv` (all pairs with p-values
 and half-lives), `summary.csv` / `summary.json` (per-pair metrics),
-`trades/<PAIR>.csv` (trade logs) and `plots/*.png`.
+`trades/<PAIR>.csv` (trade logs) and `plots/*.png`. With
+`--walk-forward` it also writes `walkforward_folds.csv`,
+`walkforward_selection.csv`, `walkforward_trades.csv`,
+`walkforward_summary.json` and two walk-forward plots.
 
 ## Results (2020–2025, 15 tickers, 105 pairs)
 
-- 5 pairs pass Engle-Granger at p < 0.05; 3 of those also revert within
-  the configured 40-day half-life cap (fastest pair ≈ 22 days, universe
-  median ≈ 137 days — hence the cap is not 20).
-- Backtest of the survivors shows the usual spread-trading trade-off:
-  one pair compounds strongly but with a deep drawdown, one is roughly
-  flat, one breaks down and hits the engine's margin floor (losses
-  capped at initial capital) — which is exactly why MAE tracking and
-  stop-losses are part of the design.
-- Known limitation: screening and backtesting share the same sample
-  (in-sample selection bias). Walk-forward validation is the next step
-  before trusting any of these numbers.
+**Screening** (in-sample): 5 pairs pass Engle-Granger at p < 0.05; 3 of
+those also revert within the configured 40-day half-life cap (fastest
+pair ≈ 22 days, universe median ≈ 137 days — hence the cap is not 20).
+
+**In-sample backtest** (biased — same data as the screen): AAPL/PG
++87.9% but −43.7% max drawdown; GOOGL/JPM +4.6%; CVX/PEP −100% (hits
+the engine's margin floor). Cherry-picking the best pair is exactly the
+mistake the next number corrects for.
+
+**Walk-forward** (`--walk-forward`, expanding, 2y train / 1y test, 3 folds):
+
+| view | return | Sharpe | max DD |
+|---|---|---|---|
+| in-sample, cherry-picked best pair | +87.9% | 0.52 | −43.7% |
+| in-sample, all selected pairs | −2.5% | 0.05 | −100% |
+| **walk-forward out-of-sample** | **+4.6%** | **0.20** | **−18.4%** |
+
+- Fold returns: +2.5% (2022), +18.2% (2023), −13.7% (2024) — high variance
+  across only 3 folds.
+- **Selection churns**: 12 selections → 11 unique pairs; only PFE/PEP was
+  picked twice. "Cointegration" here is regime-specific, not structural.
+- Walk-forward is the number to trust: screening and testing on the same
+  data is the classic pairs-trading backtest trap.
 ## Roadmap
 
 - [x] Define initial universe and pull historical price data
@@ -112,6 +136,7 @@ and half-lives), `summary.csv` / `summary.json` (per-pair metrics),
 - [x] Half-life estimation for surviving pairs
 - [x] Spread z-score + entry/exit backtest engine
 - [x] Evaluate results (PnL, MAE, drawdown)
-- [ ] Walk-forward validation (screen on train window, trade on test window)
+- [x] Walk-forward validation (screen on train window, trade on test window)
+- [ ] Selection stability filter (require a pair in k of n folds)
 - [ ] Position sizing / portfolio-level risk across correlated pairs
 - [ ] Design and build C++ execution layer

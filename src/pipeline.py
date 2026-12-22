@@ -31,8 +31,16 @@ import matplotlib
 matplotlib.use("Agg")
 
 from src.backtest.engine import BacktestResult, run_backtest
-from src.backtest.plots import plot_equity, plot_pair_diagnostics, plot_screening, save_summary_chart
+from src.backtest.plots import (
+    plot_equity,
+    plot_pair_diagnostics,
+    plot_screening,
+    plot_walkforward_equity,
+    plot_walkforward_folds,
+    save_summary_chart,
+)
 from src.backtest.spread import build_signals
+from src.backtest.walkforward import WalkforwardResult, run_walkforward
 from src.data.loader import load_prices
 from src.screening.cointegration import screen_pairs
 from src.utils.config import load_config
@@ -63,16 +71,23 @@ def _safe_name(pair: tuple[str, str]) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", f"{pair[0]}_{pair[1]}")
 
 
-def run_pipeline(cfg: dict[str, Any], make_plots: bool = True) -> dict[str, Any]:
+def run_pipeline(
+    cfg: dict[str, Any],
+    make_plots: bool = True,
+    walk_forward: bool = False,
+) -> dict[str, Any]:
     """Execute the full research pipeline described in AGENT.md.
 
     Args:
         cfg: Parsed config dict (see ``config.yaml``).
         make_plots: Whether to write PNGs under ``output.dir/plots``.
+        walk_forward: Also run walk-forward (out-of-sample) validation on
+            the screened universe.
 
     Returns:
         Dict with ``screening``, ``summaries`` (DataFrames), ``results``
-        (list of :class:`BacktestResult`) and ``output_dir``.
+        (list of :class:`BacktestResult`), ``output_dir`` and — when
+        requested — ``walkforward`` (:class:`WalkforwardResult`).
     """
     data_cfg, out_cfg = cfg["data"], cfg["output"]
     out_dir = Path(out_cfg["dir"])
@@ -155,12 +170,32 @@ def run_pipeline(cfg: dict[str, Any], make_plots: bool = True) -> dict[str, Any]
     screened_path = out_dir / "top_pairs.csv"
     screening[screening["tradeable"]].to_csv(screened_path, index=False)
 
+    # 4) Walk-forward (out-of-sample) validation -----------------------------
+    wf: WalkforwardResult | None = None
+    if walk_forward:
+        wf = run_walkforward(prices, cfg)
+        wf.fold_summary.to_csv(out_dir / "walkforward_folds.csv", index=False)
+        wf.selection_counts.rename("folds_selected").to_csv(
+            out_dir / "walkforward_selection.csv"
+        )
+        if not wf.oos_trades.empty:
+            wf.oos_trades.to_csv(out_dir / "walkforward_trades.csv", index=False)
+        (out_dir / "walkforward_summary.json").write_text(
+            json.dumps(wf.summary, indent=2), encoding="utf-8"
+        )
+        if make_plots:
+            plot_walkforward_equity(
+                wf.equity, wf.fold_summary, cfg, plots_dir / "walkforward_equity.png"
+            )
+            plot_walkforward_folds(wf.fold_summary, plots_dir / "walkforward_folds.png")
+
     logger.info("Done. Results written to %s/", out_dir)
     return {
         "screening": screening,
         "summaries": summaries_df,
         "results": results,
         "aggregate": agg,
+        "walkforward": wf,
         "output_dir": out_dir,
     }
 
@@ -178,13 +213,23 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     parser = argparse.ArgumentParser(description="Phase 1 pairs-trading research pipeline")
     parser.add_argument("--config", default="config.yaml", help="Path to config YAML")
     parser.add_argument("--no-plots", action="store_true", help="Skip PNG generation")
+    parser.add_argument(
+        "--walk-forward",
+        action="store_true",
+        help="Also run walk-forward (screen on train, trade on test) validation",
+    )
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
-    return run_pipeline(cfg, make_plots=not args.no_plots)
+    return run_pipeline(cfg, make_plots=not args.no_plots, walk_forward=args.walk_forward)
 
 
 if __name__ == "__main__":
     run = main()
     if not run["summaries"].empty:
         print(run["summaries"].to_string(index=False))
+    if run.get("walkforward") is not None:
+        wf: WalkforwardResult = run["walkforward"]
+        print("\nWalk-forward (out-of-sample) folds:")
+        print(wf.fold_summary.to_string(index=False))
+        print("\nOOS summary:", json.dumps(wf.summary, indent=2))

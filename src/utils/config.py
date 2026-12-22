@@ -30,7 +30,7 @@ def load_config(path: str | Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as fh:
         cfg: dict[str, Any] = yaml.safe_load(fh) or {}
 
-    required = ("data", "universe", "screening", "backtest", "output")
+    required = ("data", "universe", "screening", "backtest", "walkforward", "output")
     missing = [key for key in required if key not in cfg]
     if missing:
         raise ValueError(f"config.yaml missing required sections: {missing}")

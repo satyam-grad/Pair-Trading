@@ -22,6 +22,8 @@ __all__ = [
     "plot_pair_diagnostics",
     "plot_equity",
     "save_summary_chart",
+    "plot_walkforward_equity",
+    "plot_walkforward_folds",
 ]
 
 
@@ -179,5 +181,80 @@ def save_summary_chart(summaries: pd.DataFrame, path: str | Path | None = None) 
         ax.axvline(0, color="black", lw=0.8)
     ax.set_title("Backtest PnL by pair")
     ax.grid(alpha=0.3, axis="x")
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_walkforward_equity(
+    equity: pd.Series,
+    fold_summary: pd.DataFrame,
+    cfg: dict[str, Any],
+    path: str | Path | None = None,
+) -> plt.Figure:
+    """Compounded out-of-sample equity with each fold's test window shaded.
+
+    Args:
+        equity: Chained OOS equity curve from :class:`WalkforwardResult`.
+        fold_summary: Per-fold rows (needs ``train_end``/``test_end`` columns).
+        cfg: Config dict (uses ``backtest.initial_capital``).
+        path: Optional PNG destination.
+
+    Returns:
+        The figure.
+    """
+    initial = float(cfg["backtest"]["initial_capital"])
+    fig, ax = plt.subplots(figsize=(11, 5.5))
+
+    for row in fold_summary.itertuples(index=False):
+        ax.axvspan(row.train_end, row.test_end, color="#1f77b4", alpha=0.08)
+        ax.axvline(row.train_end, color="#999999", ls=":", lw=0.8)
+
+    ax.plot(equity.index, equity, color="#1f77b4", lw=1.3, label="OOS equity")
+    ax.axhline(initial, color="gray", ls="--", lw=1, label="initial capital")
+    ax.set_ylabel("Equity ($)")
+    ax.set_title("Walk-forward out-of-sample equity (shaded = traded test windows)")
+    ax.legend(fontsize=8)
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    return _save(fig, path)
+
+
+def plot_walkforward_folds(fold_summary: pd.DataFrame, path: str | Path | None = None) -> plt.Figure:
+    """Bar chart of per-fold out-of-sample return with selection counts.
+
+    Args:
+        fold_summary: Per-fold rows from :class:`WalkforwardResult`.
+        path: Optional PNG destination.
+
+    Returns:
+        The figure.
+    """
+    fig, ax = plt.subplots(figsize=(9, 5))
+    if fold_summary.empty:
+        ax.text(0.5, 0.5, "No folds", ha="center", va="center")
+        return _save(fig, path)
+
+    labels = [
+        f"Fold {r.fold}\n{r.test_start:%y-%m}→{r.test_end:%y-%m}"
+        for r in fold_summary.itertuples(index=False)
+    ]
+    values = fold_summary["return_pct"].to_numpy(dtype=float)
+    colors = np.where(values >= 0, "#2ca02c", "#d62728")
+    bars = ax.bar(labels, values, color=colors)
+
+    for bar, (_, row) in zip(bars, fold_summary.iterrows()):
+        ax.annotate(
+            f"{int(row['n_selected'])} pairs\n{int(row['n_trades'])} trades",
+            (bar.get_x() + bar.get_width() / 2, bar.get_height()),
+            ha="center",
+            va="bottom" if bar.get_height() >= 0 else "top",
+            fontsize=7,
+        )
+
+    ax.axhline(0, color="black", lw=0.8)
+    ax.set_ylabel("Test-window return (%)")
+    ax.set_title("Out-of-sample return by fold")
+    ax.margins(y=0.18)  # room for the pair/trade annotations
+    ax.grid(alpha=0.3, axis="y")
     fig.tight_layout()
     return _save(fig, path)

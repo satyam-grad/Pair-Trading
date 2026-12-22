@@ -37,6 +37,7 @@ data: {start: "2020-01-01", end: "2025-01-01", fill_method: ffill}
 universe: []
 screening: {}
 backtest: {}
+walkforward: {}
 output: {}
 """,
         encoding="utf-8",
